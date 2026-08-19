@@ -76,10 +76,13 @@ func (s *Service) Ingest(ctx context.Context, evt Event) error {
 	s.cache.Record(rec.AccountID, rec.DurationSec)
 
 	// Recordings are slow to fetch, so that part does not block the provider.
+	// Use context.Background because the HTTP request context will be
+	// cancelled as soon as the handler returns — the goroutine outlives it.
 	if rec.RecordingURL != "" {
 		go func() {
-			if err := s.processRecording(ctx, rec); err != nil {
-				// TODO: handle
+			if err := s.processRecording(context.Background(), rec); err != nil {
+				s.log.Error("process recording failed",
+					"call_id", rec.CallID, "err", err)
 			}
 		}()
 	}
