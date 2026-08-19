@@ -1,6 +1,7 @@
 package stats_test
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/convin/webhook-ingest/internal/stats"
@@ -28,5 +29,33 @@ func TestCacheGetUnknownAccountIsZero(t *testing.T) {
 	c := stats.NewCache()
 	if got := c.Get("nobody"); got.CallCount != 0 || got.TotalDurationSec != 0 {
 		t.Fatalf("got %+v, want zero value", got)
+	}
+}
+
+// TestCacheRecordIsConcurrencySafe proves that Record must hold the mutex.
+// Without proper locking this test fails under `go test -race` and may
+// produce wrong counts even without the race detector.
+func TestCacheRecordIsConcurrencySafe(t *testing.T) {
+	c := stats.NewCache()
+
+	const goroutines = 100
+	const duration = 10
+
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	for i := 0; i < goroutines; i++ {
+		go func() {
+			defer wg.Done()
+			c.Record("acc_race", duration)
+		}()
+	}
+	wg.Wait()
+
+	got := c.Get("acc_race")
+	if got.CallCount != goroutines {
+		t.Fatalf("CallCount = %d, want %d (lost increments under concurrency)", got.CallCount, goroutines)
+	}
+	if got.TotalDurationSec != goroutines*duration {
+		t.Fatalf("TotalDurationSec = %d, want %d", got.TotalDurationSec, goroutines*duration)
 	}
 }
