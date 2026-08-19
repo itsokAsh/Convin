@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -22,6 +23,7 @@ type Service struct {
 	cache *stats.Cache
 	rdb   *redis.Client
 	log   *slog.Logger
+	wg    sync.WaitGroup
 }
 
 // New builds a Service.
@@ -79,7 +81,9 @@ func (s *Service) Ingest(ctx context.Context, evt Event) error {
 	// Use context.Background because the HTTP request context will be
 	// cancelled as soon as the handler returns — the goroutine outlives it.
 	if rec.RecordingURL != "" {
+		s.wg.Add(1)
 		go func() {
+			defer s.wg.Done()
 			if err := s.processRecording(context.Background(), rec); err != nil {
 				s.log.Error("process recording failed",
 					"call_id", rec.CallID, "err", err)
@@ -96,3 +100,7 @@ func (s *Service) processRecording(ctx context.Context, rec store.Event) error {
 	time.Sleep(recordingWork)
 	return s.store.MarkRecordingProcessed(ctx, rec.CallID)
 }
+
+// Wait blocks until all in-flight background goroutines have finished.
+// Call this during shutdown so deployments do not kill work in progress.
+func (s *Service) Wait() { s.wg.Wait() }

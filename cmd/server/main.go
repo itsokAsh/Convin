@@ -60,4 +60,9 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Error("shutdown", "err", err)
 	}
+
+	// Wait for in-flight background goroutines (e.g. recording processing)
+	// so that deployments do not kill work in progress.
+	svc.Wait()
+	log.Info("all background work finished")
 }
