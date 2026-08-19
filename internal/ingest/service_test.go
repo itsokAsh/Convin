@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/convin/webhook-ingest/internal/testutil"
 )
@@ -138,5 +139,34 @@ func TestDuplicateDeliveryDoesNotDoubleCountStats(t *testing.T) {
 	}
 	if callCount != 1 {
 		t.Fatalf("account_stats.call_count = %d, want 1 (duplicate inflated count)", callCount)
+	}
+}
+
+// TestRecordingIsMarkedProcessed verifies that after ingesting an event
+// with a recording_url, the background goroutine actually marks the call's
+// recording as processed. On the broken code this fails because the
+// goroutine inherits the HTTP request context which is cancelled as soon
+// as the handler responds, and the resulting error is silently swallowed.
+func TestRecordingIsMarkedProcessed(t *testing.T) {
+	srv, st := testutil.NewServer(t)
+	eventID, callID, accountID := testutil.IDs(t, st)
+	ctx := context.Background()
+
+	body := eventJSON(eventID, callID, accountID)
+	if resp := post(t, srv.URL+"/webhooks/calls", body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("got %d, want 200", resp.StatusCode)
+	}
+
+	// The simulated recording work is 50ms. Wait long enough for it to finish.
+	time.Sleep(300 * time.Millisecond)
+
+	var processed bool
+	row := st.Pool().QueryRow(ctx,
+		`SELECT recording_processed FROM calls WHERE call_id = $1`, callID)
+	if err := row.Scan(&processed); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if !processed {
+		t.Fatal("recording_processed is still FALSE — the background goroutine failed silently")
 	}
 }
