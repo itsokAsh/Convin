@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/convin/webhook-ingest/internal/testutil"
@@ -80,5 +81,62 @@ func TestDuplicateDeliveryIsIgnored(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("stored %d copies of %s, want 1", n, eventID)
+	}
+}
+
+// TestConcurrentDuplicateDelivery fires the same event from 10 goroutines
+// at the same time. Without a UNIQUE constraint on events.event_id, the
+// check-then-insert in Ingest lets multiple copies through.
+func TestConcurrentDuplicateDelivery(t *testing.T) {
+	srv, st := testutil.NewServer(t)
+	eventID, callID, accountID := testutil.IDs(t, st)
+	ctx := context.Background()
+
+	body := eventJSON(eventID, callID, accountID)
+
+	const workers = 10
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			post(t, srv.URL+"/webhooks/calls", body)
+		}()
+	}
+	wg.Wait()
+
+	// Exactly one event row must exist, regardless of concurrency.
+	var n int
+	row := st.Pool().QueryRow(ctx, `SELECT count(*) FROM events WHERE event_id = $1`, eventID)
+	if err := row.Scan(&n); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("stored %d copies of %s, want 1 (concurrent duplicate slipped through)", n, eventID)
+	}
+}
+
+// TestDuplicateDeliveryDoesNotDoubleCountStats verifies that delivering the
+// same event three times does not inflate account_stats beyond 1 call.
+func TestDuplicateDeliveryDoesNotDoubleCountStats(t *testing.T) {
+	srv, st := testutil.NewServer(t)
+	eventID, callID, accountID := testutil.IDs(t, st)
+	ctx := context.Background()
+
+	body := eventJSON(eventID, callID, accountID)
+	for i := 0; i < 3; i++ {
+		if resp := post(t, srv.URL+"/webhooks/calls", body); resp.StatusCode != http.StatusOK {
+			t.Fatalf("delivery %d: got %d, want 200", i, resp.StatusCode)
+		}
+	}
+
+	var callCount int64
+	row := st.Pool().QueryRow(ctx,
+		`SELECT call_count FROM account_stats WHERE account_id = $1`, accountID)
+	if err := row.Scan(&callCount); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if callCount != 1 {
+		t.Fatalf("account_stats.call_count = %d, want 1 (duplicate inflated count)", callCount)
 	}
 }
